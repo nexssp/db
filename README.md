@@ -28,9 +28,9 @@ A provider switch is made in one `@db` declaration. Keep the alias (for example,
 }
 ```
 
-`sqlite` requires `path`; `postgres` requires `dsn`. Options are `tenant_mode`, `tenant_column`, `migration_mode`, `max_open_conns`, and `max_idle_conns` as shown below. `migration_mode` defaults to `manual`; tenant mode defaults to `none`. A PostgreSQL server is not bundled, so the configured server must be reachable at runtime.
+`sqlite` requires `path`; `postgres` requires `dsn`. Options are `tenant_mode`, `tenant_column`, `migration_mode`, `max_open_conns`, and `max_idle_conns` as shown below. `migration_mode` defaults to `manual`; tenant mode defaults to `none`. SQLite enables foreign-key enforcement and a 5-second busy timeout on every pooled connection. New SQLite files created from ordinary paths use owner-only permissions; existing file permissions are left unchanged. Connection setup and automatic migrations honor the active pipeline context. A PostgreSQL server is not bundled, so the configured server must be reachable at runtime.
 
-SQL actions use portable `?` bind markers for both providers. The PostgreSQL dialect rewrites them to `$1`, `$2`, and so on, ignoring question marks inside SQL strings, comments, quoted identifiers, and dollar-quoted text. In PostgreSQL SQL, write `??` for a literal JSON question-mark operator. Prefer portable SQL in shared flows; provider-specific migration SQL is available when DDL differs.
+SQL actions use portable `?` bind markers for both providers. The PostgreSQL dialect rewrites them to `$1`, `$2`, and so on, ignoring question marks inside SQL strings, comments, quoted identifiers, and dollar-quoted text. In PostgreSQL SQL, write `??` for the JSON `?` operator, `??|` for `?|`, and `??&` for `?&`. Prefer portable SQL in shared flows; provider-specific migration SQL is available when DDL differs.
 
 ## Tenant isolation
 
@@ -114,11 +114,11 @@ Actions are:
 - `db.delete`: requires non-empty `filters`; it will not perform an unbounded delete.
 - `db.query_mapped`: for trusted non-shared SQL, maps a parameterized query into schema JSON names/types; the query must return every mapped column exactly once with its DB column name.
 
-Mapped reads return `{ rows, count }`, cap materialized results at 10,000, and reject missing, extra, or duplicate columns. `db.exec`, `db.query`, and `db.transaction` accept parameterized SQL and remain available in `none` and `database` modes. They and `db.query_mapped` accept an optional non-empty `error_message` to return a stable internal error while retaining the database failure as its cause. Do not interpolate external values into query text.
+Mapped reads return `{ rows, count }`, cap materialized results at 10,000, and reject missing, extra, or duplicate columns. Raw `db.query` also rejects duplicate result-column labels rather than silently overwriting values in a row object. `db.exec`, `db.query`, and `db.transaction` accept parameterized SQL and remain available in `none` and `database` modes. They and `db.query_mapped` accept an optional non-empty `error_message` to return a stable internal error while retaining the database failure as its cause. Do not interpolate external values into query text.
 
 ## Migrations
 
-Declare each version once after its database. Migrations must contain one SQL statement per direction; split multi-statement changes into multiple ordered versions. A migration is checksummed, recorded in `nflow_schema_migrations`, and applied transactionally where the backend supports transactional DDL.
+Declare each version once after its database. Migrations must contain one SQL statement per direction; split multi-statement changes into multiple ordered versions. Each migration's name and both SQL directions are checksummed, recorded in `nflow_schema_migrations`, and applied transactionally where the backend supports transactional DDL. `db.migration_status` reports pending migrations without creating the migration table; `db.migrate` creates it when needed.
 
 ```nflow
 @migration app 1 create_notes {
@@ -133,7 +133,7 @@ When the migration SQL differs by backend, provide common `up`/`down`, or the se
 
 - **Development:** set `migration_mode: "auto"` to apply pending versions on the first database open. In database-per-tenant mode, this happens independently in each tenant database.
 - **Production:** keep the default `migration_mode: "manual"`, run the privileged `db.migrate` action before serving traffic, and then check with `db.migration_status`. Manual mode never silently changes a production schema on normal data access.
-- `db.migrate` applies pending migrations by default. With `direction: "down"`, it rolls back only the latest applied migration (the optional `version` must match that latest version). Migration SQL changes after application are reported as checksum mismatches; applied migrations are not silently rewritten.
+- `db.migrate` applies pending migrations by default. With `direction: "down"`, it rolls back only the latest applied migration (the optional `version` must match that latest version). Changes to the name or either SQL direction after application are reported as mismatches; applied migrations are not silently rewritten. Older records containing an up-only checksum remain compatible: the first migration action verifies the recorded up SQL and upgrades the checksum to cover both directions, after which changes in either direction are detected.
 - Run per-tenant manual migrations inside a trusted context for that tenant. The bridge does not enumerate tenants from an identity provider or expose a bypass that takes a tenant ID from request input.
 
 ## Current application boundary

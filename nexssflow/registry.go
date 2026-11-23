@@ -13,7 +13,7 @@ import (
 	"sync"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
+	moderncsqlite "modernc.org/sqlite"
 )
 
 const (
@@ -26,6 +26,22 @@ const (
 )
 
 var tenantIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+
+const sqliteDriverName = "nexssp_db_sqlite"
+
+func init() {
+	driver := &moderncsqlite.Driver{}
+	driver.RegisterConnectionHook(func(conn moderncsqlite.ExecQuerierContext, _ string) error {
+		if _, err := conn.ExecContext(context.Background(), "PRAGMA busy_timeout = 5000", nil); err != nil {
+			return fmt.Errorf("configure SQLite busy timeout: %w", err)
+		}
+		if _, err := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON", nil); err != nil {
+			return fmt.Errorf("enable SQLite foreign keys: %w", err)
+		}
+		return nil
+	})
+	sql.Register(sqliteDriverName, driver)
+}
 
 type databaseDecl struct {
 	Name          string
@@ -87,7 +103,7 @@ func (r *registry) mapping(database, schema string) (tableMapping, bool) {
 	return mapping, ok
 }
 
-func (r *registry) database(name string, tenantIDs ...string) (*sql.DB, error) {
+func (r *registry) database(ctx context.Context, name string, tenantIDs ...string) (*sql.DB, error) {
 	tenant := ""
 	if len(tenantIDs) > 0 {
 		tenant = strings.TrimSpace(tenantIDs[0])
@@ -125,13 +141,13 @@ func (r *registry) database(name string, tenantIDs ...string) (*sql.DB, error) {
 		return database, nil
 	}
 
-	database, err := openDatabase(declaration, tenant)
+	database, err := openDatabase(ctx, declaration, tenant)
 	if err != nil {
 		return nil, fmt.Errorf("db %s: open: %w", name, err)
 	}
 	r.handles[handleKey] = database
 	if declaration.MigrationMode == migrationModeAuto && len(declaration.Migrations) > 0 {
-		if _, err := migrateDatabase(context.Background(), database, declaration, "up", 0); err != nil {
+		if _, err := migrateDatabase(ctx, database, declaration, "up", 0); err != nil {
 			delete(r.handles, handleKey)
 			_ = database.Close()
 			return nil, fmt.Errorf("db %s: automatic migrations: %w", name, err)
@@ -140,7 +156,7 @@ func (r *registry) database(name string, tenantIDs ...string) (*sql.DB, error) {
 	return database, nil
 }
 
-func openDatabase(declaration databaseDecl, tenant string) (*sql.DB, error) {
+func openDatabase(ctx context.Context, declaration databaseDecl, tenant string) (*sql.DB, error) {
 	dsn := declaration.DSN
 	if declaration.Driver == "sqlite" {
 		dsn = declaration.Path
@@ -155,21 +171,39 @@ func openDatabase(declaration databaseDecl, tenant string) (*sql.DB, error) {
 		dsn = strings.ReplaceAll(dsn, tenantPlaceholder, url.PathEscape(tenant))
 	}
 	if declaration.Driver == "sqlite" {
-		resolvedPath, err := resolveDatabasePath(dsn)
-		if err != nil {
-			return nil, fmt.Errorf("resolve path: %w", err)
-		}
-		dsn = resolvedPath
-		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
-			if dir := filepath.Dir(dsn); dir != "." && dir != "" {
-				if err := os.MkdirAll(dir, 0700); err != nil {
-					return nil, fmt.Errorf("create database directory: %w", err)
+		if !strings.HasPrefix(dsn, "file:") {
+			sqlitePath := dsn
+			query := ""
+			if queryIndex := strings.IndexByte(dsn, '?'); queryIndex >= 0 {
+				sqlitePath = dsn[:queryIndex]
+				query = dsn[queryIndex:]
+			}
+			resolvedPath, err := resolveDatabasePath(sqlitePath)
+			if err != nil {
+				return nil, fmt.Errorf("resolve path: %w", err)
+			}
+			dsn = resolvedPath + query
+			if resolvedPath != ":memory:" {
+				if dir := filepath.Dir(resolvedPath); dir != "." && dir != "" {
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						return nil, fmt.Errorf("create database directory: %w", err)
+					}
+				}
+				file, err := os.OpenFile(resolvedPath, os.O_RDWR|os.O_CREATE, 0600)
+				if err != nil {
+					return nil, fmt.Errorf("create SQLite database file: %w", err)
+				}
+				if err := file.Close(); err != nil {
+					return nil, fmt.Errorf("close SQLite database file: %w", err)
 				}
 			}
 		}
 	}
 	driver := declaration.Driver
-	if driver == "postgres" {
+	switch driver {
+	case "sqlite":
+		driver = sqliteDriverName
+	case "postgres":
 		driver = "pgx"
 	}
 	database, err := sql.Open(driver, dsn)
@@ -194,17 +228,7 @@ func openDatabase(declaration databaseDecl, tenant string) (*sql.DB, error) {
 	}
 	database.SetMaxOpenConns(maxOpen)
 	database.SetMaxIdleConns(maxIdle)
-	if declaration.Driver == "sqlite" {
-		if _, err := database.Exec("PRAGMA busy_timeout = 5000"); err != nil {
-			_ = database.Close()
-			return nil, fmt.Errorf("configure SQLite: %w", err)
-		}
-		if _, err := database.Exec("PRAGMA foreign_keys = ON"); err != nil {
-			_ = database.Close()
-			return nil, fmt.Errorf("enable SQLite foreign keys: %w", err)
-		}
-	}
-	if err := database.Ping(); err != nil {
+	if err := database.PingContext(ctx); err != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("connect: %w", err)
 	}

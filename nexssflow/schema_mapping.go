@@ -172,7 +172,7 @@ func insertMapped(ctx context.Context, request map[string]any) (map[string]any, 
 	if len(columns) > 0 {
 		statement = `INSERT INTO "` + mapping.Table + `" (` + strings.Join(columns, ", ") + `) VALUES (` + strings.Join(placeholders, ", ") + ")"
 	}
-	database, err := store.database(databaseName, tenant)
+	database, err := store.database(ctx, databaseName, tenant)
 	if err != nil {
 		return nil, err
 	}

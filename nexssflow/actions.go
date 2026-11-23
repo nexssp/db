@@ -104,7 +104,7 @@ func executeTransaction(ctx context.Context, request map[string]any) (response m
 	if err != nil {
 		return nil, err
 	}
-	database, err := registry.database(store, tenant)
+	database, err := registry.database(ctx, store, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +218,13 @@ func queryRowsOn(ctx context.Context, database *sql.DB, statement string, args [
 	if err != nil {
 		return queryResult{}, fmt.Errorf("db.query %q: columns: %w", label, err)
 	}
+	seenColumns := make(map[string]struct{}, len(columns))
+	for _, column := range columns {
+		if _, duplicate := seenColumns[column]; duplicate {
+			return queryResult{}, fmt.Errorf("db.query %q: duplicate result column %q", label, column)
+		}
+		seenColumns[column] = struct{}{}
+	}
 	values := make([]any, len(columns))
 	destinations := make([]any, len(columns))
 	for i := range values {
@@ -275,7 +282,7 @@ func actionInputs(ctx context.Context, request map[string]any) (string, *sql.DB,
 	if err != nil {
 		return "", nil, "", nil, databaseDecl{}, err
 	}
-	database, err := registry.database(store, tenant)
+	database, err := registry.database(ctx, store, tenant)
 	if err != nil {
 		return "", nil, "", nil, databaseDecl{}, err
 	}

@@ -3,6 +3,7 @@ package nexssflow
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,11 @@ AND note = "?" /* ? */ AND body = $tag$?$tag$ AND id = ?`
 AND note = "?" /* ? */ AND body = $tag$?$tag$ AND id = $3`
 	if got := rewritePlaceholders("postgres", statement); got != want {
 		t.Fatalf("rewritePlaceholders() = %q, want %q", got, want)
+	}
+	statement = `SELECT data ??| ARRAY['a', 'b'], data ??& ARRAY['a', 'b'] WHERE id = ?`
+	want = `SELECT data ?| ARRAY['a', 'b'], data ?& ARRAY['a', 'b'] WHERE id = $1`
+	if got := rewritePlaceholders("postgres", statement); got != want {
+		t.Fatalf("rewritePlaceholders() JSONB operators = %q, want %q", got, want)
 	}
 	if got := rewritePlaceholders("sqlite", "SELECT ?"); got != "SELECT ?" {
 		t.Fatalf("SQLite statement unexpectedly changed: %q", got)
@@ -172,7 +178,7 @@ func TestPerTenantSQLiteDatabasesAreIsolated(t *testing.T) {
 	if _, err := query(base, map[string]any{"database": "tenant_db", "query": "SELECT value FROM items"}); err == nil {
 		t.Fatal("per-tenant database action accepted a missing trusted tenant context")
 	}
-	if _, err := store.database("tenant_db", "../escape"); err == nil {
+	if _, err := store.database(base, "tenant_db", "../escape"); err == nil {
 		t.Fatal("per-tenant database accepted a path-traversal tenant ID")
 	}
 }
@@ -186,7 +192,7 @@ func TestSharedTableActionsEnforceTenantScope(t *testing.T) {
 	mapping.Database = "shared"
 	store := newRegistry([]databaseDecl{declaration}, mapping)
 	base := withRegistry(context.Background(), store)
-	database, err := store.database("shared")
+	database, err := store.database(base, "shared")
 	if err != nil {
 		t.Fatalf("open shared database for fixture setup: %v", err)
 	}
@@ -260,7 +266,7 @@ func TestSQLiteHomePathIsExpandedBeforeOpen(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	path := filepath.Join(home, ".nexss", "db", "app.db")
-	database, err := openDatabase(databaseDecl{Driver: "sqlite", Path: "~/.nexss/db/app.db"}, "")
+	database, err := openDatabase(context.Background(), databaseDecl{Driver: "sqlite", Path: "~/.nexss/db/app.db"}, "")
 	if err != nil {
 		t.Fatalf("open SQLite home path: %v", err)
 	}
@@ -271,5 +277,169 @@ func TestSQLiteHomePathIsExpandedBeforeOpen(t *testing.T) {
 	})
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected SQLite file at expanded home path %q: %v", path, err)
+	}
+}
+
+func TestSQLiteConnectionPragmasApplyToEveryPooledConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	database, err := openDatabase(context.Background(), databaseDecl{
+		Driver: "sqlite", Path: path, MaxOpenConns: 4, MaxIdleConns: 4,
+	}, "")
+	if err != nil {
+		t.Fatalf("open SQLite database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close SQLite database: %v", err)
+		}
+	})
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat SQLite database: %v", err)
+	}
+	if permissions := info.Mode().Perm(); permissions&0077 != 0 {
+		t.Errorf("new SQLite database permissions = %04o, want no group/other access", permissions)
+	}
+
+	ctx := context.Background()
+	connections := make([]*sql.Conn, 0, 4)
+	for range 4 {
+		connection, err := database.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire SQLite connection %d: %v", len(connections)+1, err)
+		}
+		connections = append(connections, connection)
+	}
+	t.Cleanup(func() {
+		for _, connection := range connections {
+			if err := connection.Close(); err != nil {
+				t.Errorf("release SQLite connection: %v", err)
+			}
+		}
+	})
+	if got := database.Stats().OpenConnections; got != 4 {
+		t.Fatalf("open SQLite connections = %d, want 4", got)
+	}
+	for i, connection := range connections {
+		var foreignKeys, busyTimeout int
+		if err := connection.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+			t.Fatalf("read foreign_keys on connection %d: %v", i+1, err)
+		}
+		if foreignKeys != 1 {
+			t.Errorf("connection %d foreign_keys = %d, want 1", i+1, foreignKeys)
+		}
+		if err := connection.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+			t.Fatalf("read busy_timeout on connection %d: %v", i+1, err)
+		}
+		if busyTimeout != 5000 {
+			t.Errorf("connection %d busy_timeout = %d, want 5000", i+1, busyTimeout)
+		}
+	}
+}
+
+func TestOpenDatabaseHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := openDatabase(ctx, databaseDecl{Driver: "sqlite", Path: ":memory:"}, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("openDatabase error = %v, want context.Canceled", err)
+	}
+}
+
+func TestQueryRejectsDuplicateColumnNames(t *testing.T) {
+	store := newRegistry([]databaseDecl{{Name: "local", Driver: "sqlite", Path: ":memory:"}})
+	ctx := withRegistry(context.Background(), store)
+	t.Cleanup(func() {
+		if err := store.close(context.Background()); err != nil {
+			t.Errorf("close registry: %v", err)
+		}
+	})
+	_, err := query(ctx, map[string]any{
+		"database": "local",
+		"query":    "SELECT 1 AS id, 2 AS id",
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate result column") {
+		t.Fatalf("query error = %v, want duplicate result column error", err)
+	}
+}
+
+func TestMigrationChecksumsProtectDownSQLAndUpgradeLegacyChecksums(t *testing.T) {
+	migration := migrationDecl{
+		Version: 1,
+		Name:    "create_notes",
+		Up:      "CREATE TABLE notes (id INTEGER PRIMARY KEY)",
+		Down:    "DROP TABLE notes",
+	}
+	declaration := databaseDecl{
+		Name: "local", Driver: "sqlite", Path: ":memory:", Migrations: []migrationDecl{migration},
+	}
+	database, err := openDatabase(context.Background(), declaration, "")
+	if err != nil {
+		t.Fatalf("open SQLite database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close SQLite database: %v", err)
+		}
+	})
+	ctx := context.Background()
+	if _, err := migrateDatabase(ctx, database, declaration, "up", 0); err != nil {
+		t.Fatalf("apply migration: %v", err)
+	}
+	if _, err := database.Exec(`UPDATE nflow_schema_migrations SET checksum = ? WHERE version = ?`, checksum(migration.Up), migration.Version); err != nil {
+		t.Fatalf("emulate legacy up-only checksum: %v", err)
+	}
+	statuses, err := migrationStatuses(ctx, database, declaration)
+	if err != nil {
+		t.Fatalf("read legacy migration status: %v", err)
+	}
+	if statuses[0]["status"] != "applied" || statuses[0]["checksum_legacy"] != true {
+		t.Fatalf("legacy migration status = %#v, want applied with checksum_legacy", statuses[0])
+	}
+	if _, err := migrateDatabase(ctx, database, declaration, "up", 0); err != nil {
+		t.Fatalf("upgrade legacy migration checksum: %v", err)
+	}
+	var storedChecksum string
+	if err := database.QueryRow(`SELECT checksum FROM nflow_schema_migrations WHERE version = ?`, migration.Version).Scan(&storedChecksum); err != nil {
+		t.Fatalf("read upgraded migration checksum: %v", err)
+	}
+	if storedChecksum != migrationChecksum(migration) {
+		t.Fatalf("stored checksum = %q, want full migration checksum %q", storedChecksum, migrationChecksum(migration))
+	}
+	changedDown := declaration
+	changedDown.Migrations = append([]migrationDecl(nil), declaration.Migrations...)
+	changedDown.Migrations[0].Down = "DROP TABLE other_notes"
+	if _, err := migrateDatabase(ctx, database, changedDown, "down", 0); err == nil || !strings.Contains(err.Error(), "checksum changed") {
+		t.Fatalf("rollback with changed down SQL error = %v, want checksum mismatch", err)
+	}
+}
+
+func TestMigrationStatusDoesNotCreateMigrationTable(t *testing.T) {
+	declaration := databaseDecl{
+		Name: "local", Driver: "sqlite", Path: ":memory:",
+		Migrations: []migrationDecl{{Version: 1, Name: "create_notes", Up: "CREATE TABLE notes (id INTEGER)", Down: "DROP TABLE notes"}},
+	}
+	database, err := openDatabase(context.Background(), declaration, "")
+	if err != nil {
+		t.Fatalf("open SQLite database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close SQLite database: %v", err)
+		}
+	})
+	statuses, err := migrationStatuses(context.Background(), database, declaration)
+	if err != nil {
+		t.Fatalf("read migration status: %v", err)
+	}
+	if len(statuses) != 1 || statuses[0]["status"] != "pending" {
+		t.Fatalf("migration status = %#v, want one pending migration", statuses)
+	}
+	var count int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, migrationTable).Scan(&count); err != nil {
+		t.Fatalf("check migration table existence: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("migration table exists after status check, want no side effect")
 	}
 }

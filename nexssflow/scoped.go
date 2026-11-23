@@ -44,7 +44,7 @@ func mappedInputs(ctx context.Context, request map[string]any, actionName string
 	if !ok {
 		return mappedActionContext{}, fmt.Errorf("%s: no @dbmap for database %q and schema %q", actionName, databaseName, schemaName)
 	}
-	database, err := store.database(databaseName, tenant)
+	database, err := store.database(ctx, databaseName, tenant)
 	if err != nil {
 		return mappedActionContext{}, err
 	}

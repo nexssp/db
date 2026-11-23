@@ -69,9 +69,25 @@ func migrateDatabase(ctx context.Context, database *sql.DB, declaration database
 		if !ok {
 			return 0, fmt.Errorf("database has migration version %d (%s), but this version is not registered in NFlow", version, appliedMigration.Name)
 		}
-		if checksum(migration.Up) != appliedMigration.Checksum {
+		if migration.Name != appliedMigration.Name {
+			return 0, fmt.Errorf("migration %d name changed after it was applied: database has %q, NFlow has %q", version, appliedMigration.Name, migration.Name)
+		}
+		fullChecksum := migrationChecksum(migration)
+		if appliedMigration.Checksum == fullChecksum {
+			continue
+		}
+		if appliedMigration.Checksum != checksum(migration.Up) {
 			return 0, fmt.Errorf("migration %d (%s) checksum changed after it was applied", version, migration.Name)
 		}
+		// Older releases checksummed only the up statement. Preserve compatibility
+		// after validating that legacy checksum, then protect both directions going
+		// forward.
+		if _, err := tx.ExecContext(ctx, `UPDATE "`+migrationTable+`" SET "checksum" = `+
+			placeholder(declaration.Driver, 1)+` WHERE "version" = `+placeholder(declaration.Driver, 2), fullChecksum, version); err != nil {
+			return 0, fmt.Errorf("upgrade migration %d checksum: %w", version, err)
+		}
+		appliedMigration.Checksum = fullChecksum
+		applied[version] = appliedMigration
 	}
 
 	changed := 0
@@ -89,7 +105,7 @@ func migrateDatabase(ctx context.Context, database *sql.DB, declaration database
 			_, err := tx.ExecContext(ctx,
 				`INSERT INTO "`+migrationTable+`" ("version", "name", "checksum", "applied_at") VALUES (`+
 					placeholder(declaration.Driver, 1)+`, `+placeholder(declaration.Driver, 2)+`, `+placeholder(declaration.Driver, 3)+`, `+placeholder(declaration.Driver, 4)+`)`,
-				migration.Version, migration.Name, checksum(migration.Up), time.Now().UTC().Format(time.RFC3339Nano),
+				migration.Version, migration.Name, migrationChecksum(migration), time.Now().UTC().Format(time.RFC3339Nano),
 			)
 			if err != nil {
 				return 0, fmt.Errorf("record migration %d (%s): %w", migration.Version, migration.Name, err)
@@ -161,17 +177,16 @@ func migrationStatuses(ctx context.Context, database *sql.DB, declaration databa
 			return nil, fmt.Errorf("acquire PostgreSQL migration lock: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS "`+migrationTable+`" (
-		"version" BIGINT PRIMARY KEY,
-		"name" TEXT NOT NULL,
-		"checksum" TEXT NOT NULL,
-		"applied_at" TEXT NOT NULL
-	)`); err != nil {
-		return nil, fmt.Errorf("create migration table: %w", err)
-	}
-	applied, err := readAppliedMigrations(ctx, tx)
+	exists, err := migrationTableExists(ctx, tx, declaration.Driver)
 	if err != nil {
 		return nil, err
+	}
+	applied := make(map[int64]appliedMigration)
+	if exists {
+		applied, err = readAppliedMigrations(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	registered := make(map[int64]migrationDecl, len(declaration.Migrations))
 	for _, migration := range declaration.Migrations {
@@ -194,15 +209,26 @@ func migrationStatuses(ctx context.Context, database *sql.DB, declaration databa
 		migration, exists := applied[version]
 		if exists {
 			status := "applied"
+			legacyChecksum := false
 			if definition, ok := registered[version]; !ok {
 				status = "unregistered"
-			} else if checksum(definition.Up) != migration.Checksum {
+			} else if definition.Name != migration.Name {
 				status = "checksum_mismatch"
+			} else if migrationChecksum(definition) != migration.Checksum {
+				if checksum(definition.Up) == migration.Checksum {
+					legacyChecksum = true
+				} else {
+					status = "checksum_mismatch"
+				}
 			}
-			statuses = append(statuses, map[string]any{
+			statusEntry := map[string]any{
 				"version": version, "name": migration.Name, "status": status,
 				"applied_at": migration.AppliedAt,
-			})
+			}
+			if legacyChecksum {
+				statusEntry["checksum_legacy"] = true
+			}
+			statuses = append(statuses, statusEntry)
 			continue
 		}
 		statuses = append(statuses, map[string]any{
@@ -215,9 +241,25 @@ func migrationStatuses(ctx context.Context, database *sql.DB, declaration databa
 	return statuses, nil
 }
 
+func migrationTableExists(ctx context.Context, tx *sql.Tx, driver string) (bool, error) {
+	statement := `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`
+	if driver == "postgres" {
+		statement = `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1)`
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, statement, migrationTable).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check migration table: %w", err)
+	}
+	return exists, nil
+}
+
 func checksum(statement string) string {
 	hash := sha256.Sum256([]byte(strings.TrimSpace(statement)))
 	return hex.EncodeToString(hash[:])
+}
+
+func migrationChecksum(migration migrationDecl) string {
+	return checksum(strings.TrimSpace(migration.Up) + "\x00" + strings.TrimSpace(migration.Down))
 }
 
 func migrationDatabase(ctx context.Context, request map[string]any) (*registry, databaseDecl, *sql.DB, string, error) {
@@ -237,7 +279,7 @@ func migrationDatabase(ctx context.Context, request map[string]any) (*registry, 
 	if err != nil {
 		return nil, databaseDecl{}, nil, "", err
 	}
-	database, err := store.database(name, tenant)
+	database, err := store.database(ctx, name, tenant)
 	if err != nil {
 		return nil, databaseDecl{}, nil, "", err
 	}
