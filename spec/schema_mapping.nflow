@@ -2,9 +2,9 @@
 @db sqlite as local { path: ":memory:" }
 
 @schema NoteWrite {
-  Title string `json:"title" db:"title" validate:"required"`
-  Completed bool `json:"completed" db:"is_done" default:"false"`
-  Priority int `json:"priority" db:"priority"`
+  title! string
+  completed bool `db:"is_done" default:"false"`
+  priority int
 }
 @dbmap local NoteWrite as notes
 

@@ -76,7 +76,7 @@ func databaseMappingDirective() compiler.Directive {
 			for _, field := range declaredSchema.Fields {
 				column, tagged := field.Tags["db"]
 				if !tagged {
-					return compiler.DirectiveRes{}, compiler.SourceError(pos, "@dbmap %s: field %q needs an explicit `db:\"column\"` or `db:\"-\"` tag", schemaName, field.JSONName)
+					column = field.JSONName
 				}
 				column = strings.TrimSpace(column)
 				if column == "-" {
@@ -216,9 +216,6 @@ func queryMapped(ctx context.Context, request map[string]any) (mappedResponse ma
 	mapping, ok := store.mapping(databaseName, schemaName)
 	if !ok {
 		return nil, fmt.Errorf("db.query_mapped: no @dbmap for database %q and schema %q", databaseName, schemaName)
-	}
-	if len(mapping.Columns) != len(mapping.Schema.Fields) {
-		return nil, fmt.Errorf("db.query_mapped %s: every schema field must map to a column", schemaName)
 	}
 
 	result, err := queryRows(ctx, request)

@@ -21,7 +21,7 @@ func library() action.Library {
 			action.New("db.exec", execute).Description("Execute a parameterized SQL statement; unavailable for shared-tenant databases.").Build(),
 			action.New("db.transaction", executeTransaction).Description("Execute ordered parameterized SQL statements atomically; unavailable for shared-tenant databases.").Build(),
 			action.New("db.query", query).Description("Run a parameterized SQL query and return rows as objects; unavailable for shared-tenant databases.").Build(),
-			action.New("db.query_mapped", queryMapped).Description("Run a parameterized SQL query and map rows to an explicitly mapped schema; unavailable for shared-tenant databases.").Build(),
+			action.New("db.query_mapped", queryMapped).Description("Run a parameterized SQL query and map rows through an @dbmap schema; unavailable for shared-tenant databases.").Build(),
 			action.New("db.insert", insertMapped).Description("Insert one schema-mapped record, adding the tenant column when configured.").Build(),
 			action.New("db.find", findMapped).Description("Read mapped rows with tenant scope enforced for shared-tenant databases.").Build(),
 			action.New("db.update", updateMapped).Description("Update mapped fields with tenant scope enforced for shared-tenant databases.").Build(),

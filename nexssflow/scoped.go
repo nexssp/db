@@ -59,9 +59,6 @@ func findMapped(ctx context.Context, request map[string]any) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	if err := requireReadableMapping(input.mapping); err != nil {
-		return nil, err
-	}
 	filters, err := mappedValues(request["filters"], input.mapping, "db.find filters", false)
 	if err != nil {
 		return nil, err
@@ -181,17 +178,7 @@ func deleteMapped(ctx context.Context, request map[string]any) (map[string]any, 
 	return map[string]any{"rows_affected": rowsAffected}, nil
 }
 
-func requireReadableMapping(mapping tableMapping) error {
-	if len(mapping.Columns) != len(mapping.Schema.Fields) {
-		return fmt.Errorf("db: every field in schema %q must map to a column for mapped reads", mapping.Schema.Name)
-	}
-	return nil
-}
-
 func mappedRows(mapping tableMapping, result queryResult, actionName string) ([]map[string]any, error) {
-	if err := requireReadableMapping(mapping); err != nil {
-		return nil, err
-	}
 	columnsByName := make(map[string]mappedColumn, len(mapping.Columns))
 	fieldsByJSONName := make(map[string]flowschema.Field, len(mapping.Schema.Fields))
 	for _, column := range mapping.Columns {
@@ -238,7 +225,8 @@ func mappedValues(raw any, mapping tableMapping, label string, required bool) (m
 	}
 	for name, value := range values {
 		field, found := mappedField(mapping, name)
-		if !found {
+		_, mapped := mappedColumnByJSONNameOrOK(mapping, name)
+		if !found || !mapped {
 			return nil, fmt.Errorf("%s: field %q is not mapped by schema %q", label, name, mapping.Schema.Name)
 		}
 		if err := validateMappedValue(value, field); err != nil {

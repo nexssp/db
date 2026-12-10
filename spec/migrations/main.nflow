@@ -4,9 +4,9 @@
   migration_mode: "auto"
 }
 @schema NoteRecord {
-  ID int64 `json:"id" db:"id"`
-  Title string `json:"title" db:"title" validate:"required"`
-  Active bool `json:"active" db:"active" default:"true"`
+  id int64
+  title! string
+  active bool `default:"true"`
 }
 @dbmap app NoteRecord as notes
 @migration app 1 create_notes {

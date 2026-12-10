@@ -84,13 +84,13 @@ Shared mode works on **both SQLite and PostgreSQL**; it is not limited to Postgr
 
 ## Schema mapping and CRUD
 
-The schema parser preserves field tags, so persistence is opt-in through `db:"column"` and `@dbmap`:
+`@dbmap` opts a schema into database operations. Each field uses its schema JSON name as the database column by default; `db:"column"` renames a column and `db:"-"` omits a field:
 
 ```nflow
 @schema NoteWrite {
-  Title string `json:"title" db:"title" validate:"required"`
-  Completed bool `json:"completed" db:"is_done" default:"false"`
-  Priority int `json:"priority" db:"priority"`
+  title! string
+  completed bool `db:"is_done" default:"false"`
+  priority int
 }
 @dbmap app NoteWrite as notes
 
@@ -104,7 +104,9 @@ The schema parser preserves field tags, so persistence is opt-in through `db:"co
 @end
 ```
 
-`@dbmap <database> <schema> as <table>` must follow `@db` and the schema. Every field needs `db:"column"` or `db:"-"`; mapped values are scalar strings, numbers, or booleans, and table/column names are restricted to simple ASCII SQL identifiers. Use a narrow write schema for API data that contains read-only fields.
+Use `field!` to require a key to be present; it does not by itself reject an empty string, zero, or false. Reserve `validate` tags for value constraints.
+
+`@dbmap <database> <schema> as <table>` must follow `@db` and the schema. By default, each database column uses the schema field's default JSON name. Add `db:"column"` only to rename a column, or `db:"-"` to omit a field from database operations. Omitted fields remain part of the input schema and are validated, but `db.insert` never persists them; mapped queries do not return them, and they cannot be used as filters, ordering fields, or update values. Mapped values are scalar strings, numbers, or booleans, and table/column names are restricted to simple ASCII SQL identifiers. Use a narrow write schema for API data that contains read-only fields.
 
 Actions are:
 
@@ -112,7 +114,7 @@ Actions are:
 - `db.find`: reads mapped rows. Optional `filters` is an equality-match object, `order_by` is an array of `{field, direction}` items, and `limit` must be between 1 and 10,000. If omitted, limit defaults to 10,000.
 - `db.update`: requires non-empty `values` and `filters` objects; only mapped fields are accepted.
 - `db.delete`: requires non-empty `filters`; it will not perform an unbounded delete.
-- `db.query_mapped`: for trusted non-shared SQL, maps a parameterized query into schema JSON names/types; the query must return every mapped column exactly once with its DB column name.
+- `db.query_mapped`: for trusted non-shared SQL, maps a parameterized query into schema JSON names/types; the query must return every mapped column exactly once with its DB column name. Schema fields tagged `db:"-"` are not required and are omitted from returned rows.
 
 Mapped reads return `{ rows, count }`, cap materialized results at 10,000, and reject missing, extra, or duplicate columns. Raw `db.query` also rejects duplicate result-column labels rather than silently overwriting values in a row object. `db.exec`, `db.query`, and `db.transaction` accept parameterized SQL and remain available in `none` and `database` modes. They and `db.query_mapped` accept an optional non-empty `error_message` to return a stable internal error while retaining the database failure as its cause. Do not interpolate external values into query text.
 
