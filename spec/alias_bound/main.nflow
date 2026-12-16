@@ -1,0 +1,40 @@
+@require ../../nexssflow
+@db sqlite as app {
+  path: ":memory:"
+  migration_mode: "manual"
+}
+@db sqlite as audit {
+  path: ":memory:"
+  migration_mode: "manual"
+}
+@migration app 1 create_records {
+  up: "CREATE TABLE records (value TEXT NOT NULL)"
+  down: "DROP TABLE records"
+}
+@migration audit 1 create_events {
+  up: "CREATE TABLE events (value TEXT NOT NULL)"
+  down: "DROP TABLE events"
+}
+
+@pipeline setup
+  db.app.migrate()
+  -> db.audit.migrate()
+@end
+
+@pipeline write
+  db.app.exec(query: "INSERT INTO records (value) VALUES (?)", args: ["app"])
+  -> db.audit.exec(query: "INSERT INTO events (value) VALUES (?)", args: ["audit"])
+@end
+
+@pipeline inspect
+  db.app.query(query: "SELECT value FROM records", args: []) as app
+  -> db.audit.query(query: "SELECT value FROM events", args: []) as audit
+  -> { app: app.rows, audit: audit.rows }
+@end
+
+pipeline.setup
+  -> pipeline.write
+  -> pipeline.inspect
+
+@assert: result.app[0].value == "app"
+@assert: result.audit[0].value == "audit"

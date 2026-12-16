@@ -29,6 +29,7 @@ func Bundle(_ map[string]string) compiler.Bundle {
 		ID:           ID,
 		Libraries:    []action.Library{library()},
 		Directives:   []compiler.Directive{databaseDirective(), databaseMappingDirective(), migrationDirective()},
+		Materialize:  materializeAliasActions,
 		OnPreprocess: b.onPreprocess,
 		InheritScope: inheritDatabaseRegistry,
 		WrapPipeline: wrapPipeline,

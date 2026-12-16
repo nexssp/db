@@ -15,21 +15,11 @@ import (
 const maxQueryRows = 10000
 
 func library() action.Library {
-	return action.Library{
-		Name: "db",
-		Actions: []action.AnyAction{
-			action.New("db.exec", execute).Description("Execute a parameterized SQL statement; unavailable for shared-tenant databases.").Build(),
-			action.New("db.transaction", executeTransaction).Description("Execute ordered parameterized SQL statements atomically; unavailable for shared-tenant databases.").Build(),
-			action.New("db.query", query).Description("Run a parameterized SQL query and return rows as objects; unavailable for shared-tenant databases.").Build(),
-			action.New("db.query_mapped", queryMapped).Description("Run a parameterized SQL query and map rows through an @dbmap schema; unavailable for shared-tenant databases.").Build(),
-			action.New("db.insert", insertMapped).Description("Insert one schema-mapped record, adding the tenant column when configured.").Build(),
-			action.New("db.find", findMapped).Description("Read mapped rows with tenant scope enforced for shared-tenant databases.").Build(),
-			action.New("db.update", updateMapped).Description("Update mapped fields with tenant scope enforced for shared-tenant databases.").Build(),
-			action.New("db.delete", deleteMapped).Description("Delete mapped rows with tenant scope enforced for shared-tenant databases.").Build(),
-			action.New("db.migrate", migrateAction).Description("Apply pending migrations or roll back the latest applied migration for one database/tenant.").Build(),
-			action.New("db.migration_status", migrationStatusAction).Description("List applied and pending migrations for one database/tenant.").Build(),
-		},
+	actions := make([]action.AnyAction, 0, len(databaseActionSpecs()))
+	for _, spec := range databaseActionSpecs() {
+		actions = append(actions, action.New("db."+spec.name, spec.run).Description(spec.description).Build())
 	}
+	return action.Library{Name: "db", Actions: actions}
 }
 
 func execute(ctx context.Context, request map[string]any) (response map[string]any, returnErr error) {

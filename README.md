@@ -58,7 +58,7 @@ There are three modes:
 }
 ```
 
-Use deployment secrets for credentials rather than committing them in `.nflow` source. Tenant IDs are validated before they can affect a path or DSN. The bridge obtains the tenant only from the trusted per-request context exposed by the Kernel; it rejects a caller-supplied `tenant` action field. In the host, authenticate and authorize first, then derive context from verified claims, for example:
+Use deployment secrets for credentials rather than committing them in `.nflow` source. Tenant IDs are validated before they can affect a path or DSN. The bridge obtains tenant authority only from the trusted per-request context exposed by the Kernel; a `tenant` action field is accepted only as an exact echo of that context and cannot choose or override the tenant. In the host, authenticate and authorize first, then derive context from verified claims, for example:
 
 ```go
 ctx = xctx.WithTenantID(r.Context(), verifiedClaims.TenantID)
@@ -82,6 +82,12 @@ Map the business fields, but leave `tenant_id` out of the NFlow write schema. `d
 
 Shared mode works on **both SQLite and PostgreSQL**; it is not limited to PostgreSQL. The migration must create a tenant column of a type that fits the tenant IDs, and every business table used by mapped CRUD must include it. Add indexes/unique constraints that include `tenant_id` where appropriate.
 
+## Alias-bound actions
+
+Each `@db` declaration materializes a matching set of operations under `db.<alias>.*`. Prefer this form when the database is known in the flow source: `db.app.query(query: "SELECT ...", args: [])` selects `app` through the capability name instead of a string-valued `database` argument. A single program can declare and use multiple databases; see the [two-database acceptance example](spec/alias_bound/main.nflow).
+
+The original generic actions, such as `db.query(database: "app", query: "...", args: [])`, remain available for compatibility. Alias binding makes database selection statically resolvable; it does not infer SQL result-row types. Use `@schema` and `@dbmap` with mapped operations when schema validation and mapped values are needed.
+
 ## Schema mapping and CRUD
 
 `@dbmap` opts a schema into database operations. Each field uses its schema JSON name as the database column by default; `db:"column"` renames a column and `db:"-"` omits a field:
@@ -96,11 +102,11 @@ Shared mode works on **both SQLite and PostgreSQL**; it is not limited to Postgr
 
 @pipeline create_note
   :request-schema=NoteWrite
-  db.insert(database: "app", schema: "NoteWrite", record: .)
+  db.app.insert(schema: "NoteWrite", record: .)
 @end
 
 @pipeline list_notes
-  db.find(database: "app", schema: "NoteWrite", filters: { completed: false }, order_by: [{ field: "priority", direction: "desc" }], limit: 100)
+  db.app.find(schema: "NoteWrite", filters: { completed: false }, order_by: [{ field: "priority", direction: "desc" }], limit: 100)
 @end
 ```
 

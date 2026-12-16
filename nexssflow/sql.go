@@ -155,10 +155,13 @@ func scanDollarQuoted(statement string, start int) (int, bool) {
 }
 
 func actionTenant(ctx context.Context, declaration databaseDecl, request map[string]any, allowSharedWithoutTenant bool) (string, error) {
-	if _, supplied := request["tenant"]; supplied {
-		return "", fmt.Errorf("db: tenant cannot be selected in action input; set a verified tenant ID on the trusted request context")
-	}
 	tenant := strings.TrimSpace(xctx.TenantIDFrom(ctx))
+	if value, supplied := request["tenant"]; supplied {
+		requestedTenant, ok := value.(string)
+		if !ok || strings.TrimSpace(requestedTenant) != tenant {
+			return "", fmt.Errorf("db: tenant in action input must match the verified tenant ID on the trusted request context")
+		}
+	}
 	switch declaration.TenantMode {
 	case "", tenantModeNone:
 		if tenant != "" && !validTenantID(tenant) {
