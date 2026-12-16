@@ -16,8 +16,9 @@ const declarationsMetaKey = "db.declarations"
 
 func databaseDirective() compiler.Directive {
 	return compiler.Directive{
-		Name:    "db",
-		Example: `@db sqlite as app { path: "./app.db" tenant_mode: "shared" tenant_column: "tenant_id" migration_mode: "auto" }`,
+		Name:        "db",
+		Example:     `@db sqlite as app { path: "./app.db" tenant_mode: "shared" tenant_column: "tenant_id" migration_mode: "auto" }`,
+		OpaqueBlock: true,
 		Handler: func(_ context.Context, req compiler.DirectiveReq) (compiler.DirectiveRes, error) {
 			line := strings.TrimSpace(req.Lines[req.I])
 			rest := strings.TrimSpace(strings.TrimPrefix(line, "@db"))
@@ -125,8 +126,9 @@ func databaseDirective() compiler.Directive {
 
 func migrationDirective() compiler.Directive {
 	return compiler.Directive{
-		Name:    "migration",
-		Example: `@migration app 1 create_notes { up: "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)" down: "DROP TABLE notes" }`,
+		Name:        "migration",
+		Example:     `@migration app 1 create_notes { up: "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)" down: "DROP TABLE notes" }`,
+		OpaqueBlock: true,
 		Handler: func(_ context.Context, req compiler.DirectiveReq) (compiler.DirectiveRes, error) {
 			pos := compiler.Position{File: req.File, Line: req.I + 1}
 			header, hasBlock := splitHeader(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Lines[req.I]), "@migration")))

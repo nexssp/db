@@ -90,6 +90,15 @@ func TestDatabaseAndMigrationDirectives(t *testing.T) {
 	}
 }
 
+func TestDatabaseAndMigrationDirectivesMarkBlocksOpaque(t *testing.T) {
+	if !databaseDirective().OpaqueBlock {
+		t.Fatal("@db directive must mark its configuration block opaque for formatters")
+	}
+	if !migrationDirective().OpaqueBlock {
+		t.Fatal("@migration directive must mark its SQL block opaque for formatters")
+	}
+}
+
 func TestAutomaticAndManualMigrations(t *testing.T) {
 	migration := migrationDecl{Version: 1, Name: "create_notes", Up: "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL)", Down: "DROP TABLE notes"}
 	manual := databaseDecl{Name: "manual", Driver: "sqlite", Path: ":memory:", MigrationMode: migrationModeManual, Migrations: []migrationDecl{migration}}
