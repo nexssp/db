@@ -36,5 +36,7 @@ pipeline.setup
   -> pipeline.write
   -> pipeline.inspect
 
-@assert: result.app[0].value == "app"
-@assert: result.audit[0].value == "audit"
+@assert {
+  result.app[0].value == "app"
+  result.audit[0].value == "audit"
+}

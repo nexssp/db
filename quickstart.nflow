@@ -9,6 +9,8 @@
   -> runtime.pick(field: "rows")
 @end
 
-@assert: len(result) == 1
-@assert: result[0].title == "First"
+@assert {
+  len(result) == 1
+  result[0].title == "First"
+}
 pipeline.quickstart

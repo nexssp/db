@@ -2,24 +2,22 @@
 @db sqlite as local { path: ":memory:" }
 
 @schema SSHCommandUndoResponse {
-  CanUndo bool `json:"canUndo"`
+  CanUndo bool
 }
 
 @schema SSHCommandUndoStatus {
-  CanUndo bool `json:"canUndo" db:"can_undo"`
+  CanUndo bool `db:"can_undo"`
 }
 
 @dbmap local SSHCommandUndoStatus as ssh_command_undo
 
-@pipeline commands_bulk_get
-  :response-schema=SSHCommandUndoResponse
-  db.query_mapped(database: "local", schema: "SSHCommandUndoStatus", query: "SELECT EXISTS(SELECT 1 FROM ssh_command_undo WHERE id = 1) AS can_undo", args: [], error_message: "Could not check SSH command undo state")
+@pipeline commands_bulk_get(): SSHCommandUndoResponse
+  db.local.query_mapped(schema: "SSHCommandUndoStatus", query: "SELECT EXISTS(SELECT 1 FROM ssh_command_undo WHERE id = 1) AS can_undo", args: [], error_message: "Could not check SSH command undo state")
   -> { canUndo: .rows[0].canUndo }
 @end
 
-@pipeline query_failure
-  :response-schema=SSHCommandUndoResponse
-  db.query_mapped(database: "local", schema: "SSHCommandUndoStatus", query: "SELECT EXISTS(SELECT 1 FROM missing_ssh_command_undo WHERE id = 1) AS can_undo", args: [], error_message: "Could not check SSH command undo state")
+@pipeline query_failure(): SSHCommandUndoResponse
+  db.local.query_mapped(schema: "SSHCommandUndoStatus", query: "SELECT EXISTS(SELECT 1 FROM missing_ssh_command_undo WHERE id = 1) AS can_undo", args: [], error_message: "Could not check SSH command undo state")
   -> { canUndo: .rows[0].canUndo }
 @end
 
@@ -34,9 +32,9 @@
 @end
 
 @pipeline scenario
-  db.exec(database: "local", query: "CREATE TABLE ssh_command_undo (id INTEGER PRIMARY KEY, snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL)", args: [])
+  db.local.exec(query: "CREATE TABLE ssh_command_undo (id INTEGER PRIMARY KEY, snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL)", args: [])
   -> pipeline.commands_bulk_get as empty
-  -> db.exec(database: "local", query: "INSERT INTO ssh_command_undo (id, snapshot_json, created_at) VALUES (1, '[]', '2026-01-01T00:00:00Z')", args: [])
+  -> db.local.exec(query: "INSERT INTO ssh_command_undo (id, snapshot_json, created_at) VALUES (1, '[]', '2026-01-01T00:00:00Z')", args: [])
   -> pipeline.commands_bulk_get as available
   -> pipeline.capture_failure as failure
   -> { empty, available, failure }
@@ -44,7 +42,9 @@
 
 pipeline.scenario
 
-@assert: result.empty.canUndo == false
-@assert: result.available.canUndo == true
-@assert: result.failure.kind == "Internal"
-@assert: result.failure.message == "Could not check SSH command undo state"
+@assert {
+  result.empty.canUndo == false
+  result.available.canUndo == true
+  result.failure.kind == "Internal"
+  result.failure.message == "Could not check SSH command undo state"
+}

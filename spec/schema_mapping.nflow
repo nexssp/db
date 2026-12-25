@@ -24,7 +24,9 @@ pipeline.setup
   -> pipeline.insert_note
   -> pipeline.read_note
 
-@assert: len(result) == 1
-@assert: result[0].title == "First"
-@assert: result[0].completed == false
-@assert: result[0].priority == 9
+@assert {
+  len(result) == 1
+  result[0].title == "First"
+  result[0].completed == false
+  result[0].priority == 9
+}

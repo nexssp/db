@@ -14,13 +14,13 @@
   down: "DROP TABLE notes"
 }
 @pipeline add_note
-  db.insert(database: "app", schema: "NoteRecord", record: .)
+  db.app.insert(schema: "NoteRecord", record: .)
 @end
 @pipeline read_notes
-  db.find(database: "app", schema: "NoteRecord", order_by: [{ field: "title", direction: "asc" }], limit: 25)
+  db.app.find(schema: "NoteRecord", order_by: [{ field: "title", direction: "asc" }], limit: 25)
 @end
 @pipeline migration_check
-  db.migration_status(database: "app")
+  db.app.migration_status()
 @end
 @pipeline scenario
   pipeline.migration_check as migration
@@ -30,7 +30,9 @@
   -> { migration, read }
 @end
 pipeline.scenario
-@assert: result.migration.migrations[0].status == "applied"
-@assert: result.read.count == 1
-@assert: result.read.rows[0].title == "first"
-@assert: result.read.rows[0].active == true
+@assert {
+  result.migration.migrations[0].status == "applied"
+  result.read.count == 1
+  result.read.rows[0].title == "first"
+  result.read.rows[0].active == true
+}
