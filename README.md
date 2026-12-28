@@ -100,8 +100,7 @@ The original generic actions, such as `db.query(database: "app", query: "...", a
 }
 @dbmap app NoteWrite as notes
 
-@pipeline create_note
-  :request-schema=NoteWrite
+@pipeline create_note(request: NoteWrite)
   db.app.insert(schema: "NoteWrite", record: .)
 @end
 
